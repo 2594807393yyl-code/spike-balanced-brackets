@@ -25,31 +25,43 @@ const CLOSE_BRACE = 0x7d; // }
 function solve(buf: Buffer): string {
   const out: string[] = [];
   // Stack of the closing byte each open bracket expects. An explicit array
-  // (not recursion) so nests tens of thousands deep cannot overflow.
+  // (not recursion) so nests tens of thousands deep cannot overflow. A
+  // depth pointer into it, rather than push/pop and length resets, keeps
+  // the array's capacity across lines and makes resetting O(1) without
+  // clearing slots that the next line simply overwrites.
   const stack: number[] = [];
+  let depth = 0;
   let balanced = true;
 
   for (let i = 0; i < buf.length; i++) {
     const b: number = buf[i];
     if (b === LF) {
-      out.push(balanced && stack.length === 0 ? 'true\n' : 'false\n');
-      stack.length = 0;
+      out.push(balanced && depth === 0 ? 'true\n' : 'false\n');
+      depth = 0;
       balanced = true;
     } else if (!balanced) {
-      // Already unbalanced: nothing later on this line can repair it.
-      continue;
+      // Already unbalanced: nothing later on this line can repair it, so
+      // skip the rest of the line with Buffer's native search instead of
+      // walking it byte by byte (a fault early in a 1,000,000-byte line
+      // otherwise costs a full scan). Land one byte before the LF so the
+      // loop increment steps onto it and the LF branch emits the verdict;
+      // with no LF left, stop and let the unterminated-line case below
+      // answer for this final line.
+      const nextLf: number = buf.indexOf(LF, i);
+      if (nextLf === -1) break;
+      i = nextLf - 1;
     } else if (b === OPEN_PAREN) {
-      stack.push(CLOSE_PAREN);
+      stack[depth++] = CLOSE_PAREN;
     } else if (b === OPEN_BRACKET) {
-      stack.push(CLOSE_BRACKET);
+      stack[depth++] = CLOSE_BRACKET;
     } else if (b === OPEN_BRACE) {
-      stack.push(CLOSE_BRACE);
+      stack[depth++] = CLOSE_BRACE;
     } else if (b === CLOSE_PAREN || b === CLOSE_BRACKET || b === CLOSE_BRACE) {
-      if (stack.length === 0 || stack[stack.length - 1] !== b) {
+      if (depth === 0 || stack[depth - 1] !== b) {
         balanced = false;
-        stack.length = 0;
+        depth = 0;
       } else {
-        stack.pop();
+        depth--;
       }
     }
     // Every other byte is ignored entirely.
@@ -59,7 +71,7 @@ function solve(buf: Buffer): string {
   // If a final unterminated line ever appears, answer for it too rather
   // than dropping it.
   if (buf.length > 0 && buf[buf.length - 1] !== LF) {
-    out.push(balanced && stack.length === 0 ? 'true\n' : 'false\n');
+    out.push(balanced && depth === 0 ? 'true\n' : 'false\n');
   }
 
   return out.join('');
